@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Math Tower - Level Up Edition</title>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        body { 
+            background-color: #000; 
+            display: flex; 
+            justify-content: center; 
+            align-items: center; 
+            height: 100vh; 
+            margin: 0; 
+            font-family: 'Press Start 2P', cursive; 
+            color: white; 
+            overflow: hidden; 
+            touch-action: none;
+        }
+        #game-container { 
+            position: relative; 
+            border: 4px solid #fff; 
+            display: flex; 
+            background: #000;
+        }
+        canvas { background-color: #000; image-rendering: pixelated; }
+        
+        #side-panel { 
+            width: 240px; 
+            background-color: #000; 
+            padding: 15px; 
+            display: flex; 
+            flex-direction: column; 
+            gap: 15px; 
+            border-left: 4px solid #fff;
+        }
+
+        .nes-box {
+            border: 4px solid #fff;
+            padding: 10px 5px;
+            text-align: center;
+            background: #000;
+        }
+        .label { font-size: 9px; color: #facc15; margin-bottom: 8px; }
+        .value { font-size: 13px; color: #fff; }
+        .level-value { color: #00ff00; font-size: 15px; }
+        .lives-value { color: #ff4d4d; font-size: 15px; }
+
+        #mute-btn {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            background: #000;
+            border: 2px solid #fff;
+            color: #fff;
+            font-family: 'Press Start 2P', cursive;
+            font-size: 8px;
+            padding: 5px;
+            cursor: pointer;
+            z-index: 10;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <button id="mute-btn">SOUND: ON</button>
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div id="side-panel">
+        <div class="nes-box">
+            <div class="label">PRÓXIMA TABLA</div>
+            <div id="next-op" class="value">?x?=?</div>
+        </div>
+        <div class="nes-box">
+            <div class="label">SCORE</div>
+            <div id="score-val" class="value">00000</div>
+        </div>
+        <div class="nes-box">
+            <div class="label">NIVEL</div>
+            <div id="level-val" class="level-value">01</div>
+        </div>
+        <div class="nes-box">
+            <div class="label">VIDAS</div>
+            <div id="lives-val" class="lives-value">❤️❤️❤️</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreVal = document.getElementById('score-val');
+    const levelVal = document.getElementById('level-val');
+    const livesVal = document.getElementById('lives-val');
+    const nextOpDisplay = document.getElementById('next-op');
+    const muteBtn = document.getElementById('mute-btn');
+
+    // --- CARGA DE ASSETS ---
+    const images = {};
+    const imgPaths = {
+        fondo: 'fondo clase.png',
+        alumno: 'alumno.png',
+        profe: 'PROFESOR.png',
+        tabla: 'tabla1.png',
+        libro: 'LIBRO.png'
+    };
+
+    const bgMusic = new Audio('musica.mp3');
+    bgMusic.loop = true;
+    bgMusic.volume = 0.4;
+    let isMuted = false;
+
+    let loadedCount = 0;
+    let assetsLoaded = false;
+    Object.entries(imgPaths).forEach(([key, src]) => {
+        images[key] = new Image();
+        images[key].src = src;
+        images[key].onload = () => {
+            if (++loadedCount === 5) {
+                assetsLoaded = true;
+                nextProblem = generateProblem();
+                updateUI();
+                requestAnimationFrame(loop);
+            }
+        };
+    });
+
+    function startMusic() { if (!isMuted && bgMusic.paused) bgMusic.play().catch(() => {}); }
+
+    muteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        isMuted = !isMuted;
+        bgMusic.muted = isMuted;
+        muteBtn.textContent = isMuted ? "SOUND: OFF" : "SOUND: ON";
+    });
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+        if (isMuted) return;
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.type = (type === 'success' ? 'triangle' : 'sawtooth');
+        osc.frequency.setValueAtTime((type === 'success' ? 523 : 110), audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // --- LÓGICA DE JUEGO ---
+    let score = 0, lives = 3, frame = 0, gameOver = false;
+    let level = 1;
+    let currentSpeedY = 3.5; // Empezamos más lento como pediste
+    let tablets = [], nextProblem = null;
+    let streakCount = 0, lastWasCorrect = null;
+
+    // Alumno 20% más pequeño: 102x144
+    const player = { x: 360, y: 436, w: 102, h: 144, speed: 11, dx: 0 };
+    const book = { x: 225, y: 120, w: 450, h: 80 };
+    const professor = { x: 350, y: 35, w: 95, h: 115, speed: 3.2, dir: 1, tauntTimer: 0, jumpY: 0 };
+
+    function generateProblem() {
+        const a = Math.floor(Math.random() * 8) + 2;
+        const b = Math.floor(Math.random() * 8) + 2;
+        const correctRes = a * b;
+        let isCorrect;
+        if (lastWasCorrect !== null && streakCount >= 2) {
+            isCorrect = !lastWasCorrect;
+            streakCount = 1;
+        } else {
+            isCorrect = Math.random() > 0.5;
+            if (isCorrect === lastWasCorrect) streakCount++; else streakCount = 1;
+        }
+        lastWasCorrect = isCorrect;
+        const res = isCorrect ? correctRes : correctRes + (Math.floor(Math.random() * 5) + 1) * (Math.random() > 0.5 ? 1 : -1);
+        return { text: `${a}x${b}`, res: res, isCorrect: isCorrect };
+    }
+
+    function checkLevelUp() {
+        let newLevel = Math.floor(score / 500) + 1;
+        if (newLevel > level) {
+            level = newLevel;
+            currentSpeedY *= 1.1; // Aumentamos velocidad un 10%
+            playSound('success'); // Sonido de recompensa por subir nivel
+        }
+    }
+
+    function update() {
+        if (!assetsLoaded || gameOver) return;
+
+        professor.x += professor.speed * professor.dir;
+        if (professor.x < book.x || professor.x + professor.w > book.x + book.w) professor.dir *= -1;
+
+        if (professor.tauntTimer > 0) {
+            professor.tauntTimer--;
+            professor.jumpY = Math.sin(professor.tauntTimer * 0.4) * 15;
+        } else { professor.jumpY = 0; }
+
+        player.x = Math.max(0, Math.min(canvas.width - player.w, player.x + player.dx));
+
+        if (frame > 0 && frame % 150 === 0) {
+            const originX = professor.x + professor.w / 2;
+            const targetX = player.x + player.w / 2;
+            // Tabla 20% más pequeña: 96x120
+            tablets.push({ 
+                x: originX - 48, y: book.y + 10, w: 96, h: 120, 
+                speedY: currentSpeedY, 
+                speedX: (targetX - originX) * 0.015,
+                prob: nextProblem 
+            });
+            nextProblem = generateProblem();
+            updateUI();
+        }
+
+        for (let i = tablets.length - 1; i >= 0; i--) {
+            let t = tablets[i];
+            t.y += t.speedY; t.x += t.speedX;
+
+            const tHB = { x: t.x + 25, y: t.y + 20, w: t.w - 50, h: t.h - 40 };
+            const pHB = { x: player.x + 20, y: player.y + 15, w: player.w - 40, h: player.h - 25 };
+
+            if (tHB.x < pHB.x + pHB.w && tHB.x + tHB.w > pHB.x && tHB.y < pHB.y + pHB.h && tHB.y + tHB.h > pHB.y) {
+                if (t.prob.isCorrect) { 
+                    score += 100; playSound('success'); 
+                    checkLevelUp(); // Comprobar si subimos de nivel al ganar puntos
+                } 
+                else { 
+                    lives--; playSound('fail');
+                    professor.tauntTimer = 60; 
+                }
+                tablets.splice(i, 1);
+                updateUI();
+            } else if (t.y > canvas.height) { tablets.splice(i, 1); }
+        }
+        if (lives <= 0) { gameOver = true; bgMusic.pause(); }
+        frame++;
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        if (!assetsLoaded) return;
+
+        ctx.drawImage(images.fondo, 0, 0, canvas.width, canvas.height);
+        ctx.drawImage(images.libro, book.x, book.y, book.w, book.h);
+        ctx.drawImage(images.profe, professor.x, professor.y + professor.jumpY, professor.w, professor.h);
+        ctx.drawImage(images.alumno, player.x, player.y, player.w, player.h);
+
+        tablets.forEach(t => {
+            ctx.drawImage(images.tabla, t.x, t.y, t.w, t.h);
+            ctx.fillStyle = "#000";
+            ctx.font = "bold 14px Arial";
+            ctx.textAlign = "center";
+            ctx.fillText(t.prob.text, t.x + t.w / 2, t.y + 55);
+            ctx.font = "bold 18px Arial";
+            ctx.fillText("=" + t.prob.res, t.x + t.w / 2, t.y + 85);
+        });
+
+        if (gameOver) {
+            ctx.fillStyle = "rgba(0,0,0,0.85)";
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            ctx.fillStyle = "#fff"; 
+            ctx.textAlign = "center";
+            
+            // 1. Título principal
+            ctx.font = "24px 'Press Start 2P'";
+            ctx.fillText("GAME OVER", canvas.width / 2, canvas.height / 2 - 20);
+            
+            // 2. NUEVO: Subtítulo (Examen Suspenso) en color rojo para que destaque
+            ctx.fillStyle = "#ff4d4d"; 
+            ctx.font = "18px 'Press Start 2P'";
+            ctx.fillText("EXAMEN SUSPENSO", canvas.width / 2, canvas.height / 2 + 30);
+            
+            // 3. Instrucción para repetir
+            ctx.fillStyle = "#fff";
+            ctx.font = "10px 'Press Start 2P'";
+            ctx.fillText("CLICK PARA REPETIR", canvas.width / 2, canvas.height / 2 + 80);
+        }
+    }
+
+    function updateUI() {
+        scoreVal.textContent = score.toString().padStart(5, '0');
+        levelVal.textContent = level.toString().padStart(2, '0');
+        livesVal.textContent = "❤️".repeat(Math.max(0, lives));
+        if (nextProblem) {
+            nextOpDisplay.textContent = `${nextProblem.text}=${nextProblem.res}`;
+            nextOpDisplay.style.color = "#ffffff"; 
+        }
+    }
+
+    function loop() { update(); draw(); requestAnimationFrame(loop); }
+
+    function handleStart() {
+        startMusic();
+        if (gameOver) location.reload();
+    }
+    
+    window.addEventListener('keydown', e => {
+        handleStart();
+        if (e.key === "ArrowLeft") player.dx = -player.speed;
+        if (e.key === "ArrowRight") player.dx = player.speed;
+    });
+    window.addEventListener('keyup', () => player.dx = 0);
+    
+    canvas.addEventListener('touchstart', e => {
+        handleStart();
+        const touchX = e.touches[0].clientX;
+        const gameContainerRect = document.getElementById('game-container').getBoundingClientRect();
+        const canvasMidX = gameContainerRect.left + canvas.width / 2;
+        player.dx = (touchX < canvasMidX) ? -player.speed : player.speed;
+        e.preventDefault();
+    }, { passive: false });
+
+    canvas.addEventListener('touchend', (e) => {
+        player.dx = 0;
+        e.preventDefault();
+    }, { passive: false });
+    
+    window.addEventListener('mousedown', handleStart);
+</script>
+</body>
+</html>
